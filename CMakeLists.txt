@@ -196,6 +196,12 @@ if (APPLE)
 
 elseif (WIN32)
     target_compile_definitions(jvk INTERFACE VK_USE_PLATFORM_WIN32_KHR)
+    # The loader (vulkan-1.dll) comes with the GPU driver and is not on every
+    # PC. Linked the plain way, Windows refuses to load a plugin without it and
+    # the host never lists it, so it is found at the first call instead, after
+    # Device::createInstance has looked whether it is there.
+    target_link_options(jvk INTERFACE "/DELAYLOAD:vulkan-1.dll")
+    target_link_libraries(jvk INTERFACE delayimp)
 
 elseif (UNIX)
     find_package(X11 QUIET)
@@ -238,7 +244,8 @@ function(jvk_bundle TARGET)
                 "$<TARGET_BUNDLE_DIR:${TARGET}>/Contents/Resources/vulkan/icd.d/MoltenVK_icd.json"
         )
     elseif (WIN32 AND TARGET Vulkan::Vulkan)
-        target_link_libraries(${TARGET} PRIVATE Vulkan::Vulkan)
+        target_link_libraries(${TARGET} PRIVATE Vulkan::Vulkan delayimp)
+        target_link_options(${TARGET} PRIVATE "/DELAYLOAD:vulkan-1.dll")
     endif()
 endfunction()
 

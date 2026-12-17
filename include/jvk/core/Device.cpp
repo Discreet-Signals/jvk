@@ -107,6 +107,12 @@ bool Device::createInstance()
 {
     ensureICDDiscoverable();
 
+#if JUCE_WINDOWS
+    // Delay-loaded (CMakeLists.txt): without it the first vk call would end the
+    // host. Kept loaded, so the calls that follow find the same one.
+    if (LoadLibraryW(L"vulkan-1.dll") == nullptr) return false;
+#endif
+
     VkApplicationInfo appInfo {};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.pApplicationName = "jvk";

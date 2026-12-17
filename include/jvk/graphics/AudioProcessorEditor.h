@@ -164,8 +164,12 @@ private:
     {
         if (!device_) {
             device_ = Device::acquire();
+            // No Vulkan on this machine: no call may be made with that device,
+            // and JUCE draws the editor (isVulkanAvailable).
+            if (device_ && device_->device() == VK_NULL_HANDLE) device_.reset();
             if (device_) device_->initCaches();
         }
+        if (!device_) return;
         metalView_.setVisible(true);
         setCachedComponentImage(new NullCachedImage());
 
@@ -351,6 +355,7 @@ private:
 
     void initVulkan(uint32_t w, uint32_t h)
     {
+        if (!device_) return;
 #if JUCE_MAC
         nsViewGen_ = std::make_unique<jvk::core::macos::NSViewGenerator>();
         void* nsView = nsViewGen_->create();
