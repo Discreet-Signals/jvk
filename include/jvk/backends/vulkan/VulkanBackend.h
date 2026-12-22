@@ -146,10 +146,12 @@ struct RenderPassKey
     uint8_t  colorLoad[gpu::kMaxColorAttachments] {}, colorStore[gpu::kMaxColorAttachments] {};
     VkFormat depthStencil = VK_FORMAT_UNDEFINED;
     uint8_t  dsLoad = 0, dsStore = 0;
+    uint8_t  samples = 1;
+    uint8_t  resolves = 0;   // bit i: colour i resolves into a single-sampled image, after every other attachment
 
     bool operator==(const RenderPassKey& o) const
     {
-        if (colorCount != o.colorCount || depthStencil != o.depthStencil
+        if (colorCount != o.colorCount || depthStencil != o.depthStencil || samples != o.samples || resolves != o.resolves
             || dsLoad != o.dsLoad || dsStore != o.dsStore) return false;
         for (uint32_t i = 0; i < colorCount; ++i)
             if (color[i] != o.color[i] || colorLoad[i] != o.colorLoad[i] || colorStore[i] != o.colorStore[i])
@@ -168,6 +170,7 @@ struct RenderPassKeyHash
         for (uint32_t i = 0; i < k.colorCount; ++i)
             mix((uint64_t(k.color[i]) << 16) | (uint64_t(k.colorLoad[i]) << 8) | k.colorStore[i]);
         mix((uint64_t(k.depthStencil) << 16) | (uint64_t(k.dsLoad) << 8) | k.dsStore);
+        mix((uint64_t(k.samples) << 8) | k.resolves);
         return static_cast<size_t>(h);
     }
 };
@@ -371,7 +374,7 @@ private:
     {
         VkRenderPass  renderPass;
         uint32_t      width, height, count;
-        uint32_t      attachments[gpu::kMaxColorAttachments + 1];
+        uint32_t      attachments[2 * gpu::kMaxColorAttachments + 1];
         VkFramebuffer framebuffer;
     };
     std::vector<FramebufferEntry> framebuffers_;   // under the submit lock

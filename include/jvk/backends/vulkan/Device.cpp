@@ -649,6 +649,8 @@ bool Device::createLogicalDevice()
     independentBlend_ = supported.independentBlend == VK_TRUE;
     features.textureCompressionBC = supported.textureCompressionBC;
     textureCompressionBC_ = supported.textureCompressionBC == VK_TRUE;
+    features.samplerAnisotropy = supported.samplerAnisotropy;   // SamplerDesc::anisotropy
+    anisotropy_ = supported.samplerAnisotropy == VK_TRUE;
 
     VkDeviceCreateInfo ci {};
     ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

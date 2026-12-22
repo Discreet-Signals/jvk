@@ -126,6 +126,14 @@ void PacketExecutor::encodePass(id<MTLCommandBuffer> cb, FrameSlot& slot, const 
         ca.loadAction  = toMtl(a.load);
         ca.storeAction = toMtl(a.store);
         ca.clearColor  = MTLClearColorMake(a.clear.r, a.clear.g, a.clear.b, a.clear.a);
+        if (a.resolve)
+        {
+            TextureSlot* rt = backend_.texture(a.resolve);
+            if (rt == nullptr || !rt->texture) return;
+            ca.resolveTexture = rt->texture.get();
+            ca.storeAction    = a.store == gpu::StoreOp::Store ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
+            rt->lastUse = serial;
+        }
         t->lastUse = serial;
         if (width == 0) { width = t->width; height = t->height; }
     }
@@ -133,10 +141,20 @@ void PacketExecutor::encodePass(id<MTLCommandBuffer> cb, FrameSlot& slot, const 
     {
         TextureSlot* ds = backend_.texture(pass.depthStencil.texture);
         if (ds == nullptr || !ds->texture) return;
-        rp.stencilAttachment.texture      = ds->texture.get();
-        rp.stencilAttachment.loadAction   = toMtl(pass.depthStencil.load);
-        rp.stencilAttachment.storeAction  = toMtl(pass.depthStencil.store);
-        rp.stencilAttachment.clearStencil = pass.depthStencil.clearStencil;
+        if (ds->kind == gpu::TextureKind::Depth)
+        {
+            rp.depthAttachment.texture     = ds->texture.get();
+            rp.depthAttachment.loadAction  = toMtl(pass.depthStencil.load);
+            rp.depthAttachment.storeAction = toMtl(pass.depthStencil.store);
+            rp.depthAttachment.clearDepth  = 1.0;
+        }
+        else
+        {
+            rp.stencilAttachment.texture      = ds->texture.get();
+            rp.stencilAttachment.loadAction   = toMtl(pass.depthStencil.load);
+            rp.stencilAttachment.storeAction  = toMtl(pass.depthStencil.store);
+            rp.stencilAttachment.clearStencil = pass.depthStencil.clearStencil;
+        }
         ds->lastUse = serial;
         if (width == 0) { width = ds->width; height = ds->height; }
     }
@@ -206,6 +224,13 @@ void PacketExecutor::encodeDraw(id<MTLRenderCommandEncoder> enc, FrameSlot& slot
     {
         [enc setDepthStencilState:ps->depthStencil.get()];
         bound_.depthStencil = ps->depthStencil.get();
+    }
+    if (const int cull = int(ps->desc.cull); cull != bound_.cull && (cull != 0 || bound_.cull > 0))
+    {
+        [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+        [enc setCullMode:ps->desc.cull == gpu::CullMode::Back ? MTLCullModeBack
+                       : ps->desc.cull == gpu::CullMode::Front ? MTLCullModeFront : MTLCullModeNone];
+        bound_.cull = cull;
     }
     if (int(draw.stencilRef) != bound_.stencilRef)
     {
@@ -280,12 +305,28 @@ void PacketExecutor::encodeDraw(id<MTLRenderCommandEncoder> enc, FrameSlot& slot
     const uint32_t stride = ps->desc.vertexLayout.stride;
     if (stride > 0)
     {
-        if (!bound_.vertexBuffer)
+        id<MTLBuffer> source = slot.vertices.get();
+        if (draw.vertexBuffer)
         {
-            [enc setVertexBuffer:slot.vertices.get() offset:0 atIndex:kVertexBufferIndex];
-            bound_.vertexBuffer = true;
+            const BufferSlot* b = backend_.buffer(draw.vertexBuffer);
+            if (b == nullptr || !b->buffer || uint64_t(draw.vertices.offset) + draw.vertices.size > b->size) return;
+            source = b->buffer.get();
+        }
+        if (bound_.vertexBuffer != source)
+        {
+            [enc setVertexBuffer:source offset:0 atIndex:kVertexBufferIndex];
+            bound_.vertexBuffer = source;
         }
         firstVertex = draw.vertices.offset / stride;   // the core aligns ranges to the stride
+    }
+    if (draw.indexBuffer)
+    {
+        const BufferSlot* b = backend_.buffer(draw.indexBuffer);
+        if (b == nullptr || !b->buffer || (uint64_t(draw.firstIndex) + draw.vertexCount) * 4 > b->size) return;
+        [enc drawIndexedPrimitives:ps->primitive indexCount:draw.vertexCount indexType:MTLIndexTypeUInt32
+                       indexBuffer:b->buffer.get() indexBufferOffset:NSUInteger(draw.firstIndex) * 4
+                     instanceCount:std::max(1u, draw.instanceCount) baseVertex:firstVertex baseInstance:0];
+        return;
     }
     [enc drawPrimitives:ps->primitive vertexStart:firstVertex vertexCount:draw.vertexCount
           instanceCount:std::max(1u, draw.instanceCount)];

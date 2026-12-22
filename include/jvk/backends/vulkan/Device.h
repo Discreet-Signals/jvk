@@ -112,6 +112,7 @@ public:
     bool supportsIndependentBlend() const noexcept { return independentBlend_; }
     // The block-compressed PixelFormats (BCn) for sampled textures.
     bool supportsTextureCompressionBC() const noexcept { return textureCompressionBC_; }
+    bool anisotropy() const noexcept { return anisotropy_; }
 
     // ---- Device-lost latch -------------------------------------------------
     // Set when any submit / wait / acquire reports VK_ERROR_DEVICE_LOST (or a
@@ -178,6 +179,7 @@ private:
     juce::String unavailableReason_;
     bool independentBlend_ = false;
     bool textureCompressionBC_ = false;
+    bool anisotropy_ = false;
 
     mutable juce::CriticalSection queueLock_;
     mutable juce::CriticalSection computeLock_;   // the compute queue's, when it is its own

@@ -349,8 +349,17 @@ gpu::TextureId Backend::createTexture(const gpu::TextureDesc& desc)
     if (!usable() || desc.width == 0 || desc.height == 0) return {};
     VkDevice d = device_->device();
 
-    const bool ds = desc.kind == gpu::TextureKind::DepthStencil;
-    const VkFormat format = ds ? depthStencilFormat_ : toVkFormat(desc.format);
+    const bool depth = desc.kind == gpu::TextureKind::Depth;   // D32: every device's
+    const bool ds = depth || desc.kind == gpu::TextureKind::DepthStencil;
+    const VkFormat format = depth ? VK_FORMAT_D32_SFLOAT : ds ? depthStencilFormat_ : toVkFormat(desc.format);
+    if (desc.samples > 1)
+    {
+        VkPhysicalDeviceProperties props {};
+        vkGetPhysicalDeviceProperties(device_->physicalDevice(), &props);
+        if (desc.layers > 1 || desc.mips > 1
+            || ((ds ? props.limits.framebufferDepthSampleCounts : props.limits.framebufferColorSampleCounts) & desc.samples) == 0)
+            return {};
+    }
     const uint32_t layers = std::max(1u, desc.layers), mips = std::max(1u, desc.mips);
 
     VkImageUsageFlags usage = 0;
@@ -376,7 +385,7 @@ gpu::TextureId Backend::createTexture(const gpu::TextureDesc& desc)
     ici.extent        = { desc.width, desc.height, 1 };
     ici.mipLevels     = mips;
     ici.arrayLayers   = layers;
-    ici.samples       = VK_SAMPLE_COUNT_1_BIT;
+    ici.samples       = VkSampleCountFlagBits(std::max(1u, desc.samples));
     ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
     ici.usage         = usage;
     ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
@@ -390,7 +399,7 @@ gpu::TextureId Backend::createTexture(const gpu::TextureDesc& desc)
     if (vmaCreateImage(device_->allocator(), &ici, &aci, &image, &allocation, nullptr) != VK_SUCCESS)
         return {};
 
-    const VkImageAspectFlags aspect = ds ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+    const VkImageAspectFlags aspect = depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : ds ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
                                          : VK_IMAGE_ASPECT_COLOR_BIT;
 
     auto makeView = [&](VkImageViewType type, uint32_t mipCount, uint32_t layerCount) {
@@ -897,7 +906,9 @@ gpu::PipelineId Backend::createPipeline(const gpu::PipelineDesc& desc)
     key.colorCount = std::min<uint8_t>(att.colorCount, uint8_t(gpu::kMaxColorAttachments));
     for (uint32_t i = 0; i < key.colorCount; ++i)
         key.color[i] = (att.unusedMask & (1u << i)) != 0 ? VK_FORMAT_UNDEFINED : toVkFormat(att.colorFormats[i]);
-    key.depthStencil = att.depthStencil ? depthStencilFormat_ : VK_FORMAT_UNDEFINED;
+    key.depthStencil = att.depth ? VK_FORMAT_D32_SFLOAT : att.depthStencil ? depthStencilFormat_ : VK_FORMAT_UNDEFINED;
+    key.samples      = std::max<uint8_t>(1, att.samples);
+    // Compatible with a resolving pass too: a single subpass's resolves don't count (render pass compatibility).
     VkRenderPass rp = renderPass(key);
 
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -945,17 +956,23 @@ gpu::PipelineId Backend::createPipeline(const gpu::PipelineDesc& desc)
         VkPipelineRasterizationStateCreateInfo raster {};
         raster.sType       = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
         raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode    = VK_CULL_MODE_NONE;
-        raster.frontFace   = VK_FRONT_FACE_CLOCKWISE;
+        raster.cullMode    = desc.cull == gpu::CullMode::Back ? VK_CULL_MODE_BACK_BIT : desc.cull == gpu::CullMode::Front ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
+        raster.frontFace   = VK_FRONT_FACE_COUNTER_CLOCKWISE;
         raster.lineWidth   = 1.0f;
 
         VkPipelineMultisampleStateCreateInfo ms {};
         ms.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ms.rasterizationSamples = VkSampleCountFlagBits(key.samples);
 
         VkPipelineDepthStencilStateCreateInfo dss {};
         dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
         dss.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+        if (att.depth && desc.depth.enabled)
+        {
+            dss.depthTestEnable  = VK_TRUE;
+            dss.depthWriteEnable = desc.depth.write ? VK_TRUE : VK_FALSE;
+            dss.depthCompareOp   = toVk(desc.depth.compare);
+        }
         if (att.depthStencil && desc.stencil.enabled)
         {
             VkStencilOpState so {};
@@ -1069,6 +1086,11 @@ VkSampler Backend::sampler(gpu::SamplerDesc desc)
     ci.addressModeV = address;
     ci.addressModeW = address;
     ci.maxLod       = VK_LOD_CLAMP_NONE;
+    if (desc.anisotropy > 1 && device_->anisotropy())
+    {
+        ci.anisotropyEnable = VK_TRUE;
+        ci.maxAnisotropy    = 8.0f;
+    }
     ci.borderColor  = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
     VkSampler s = VK_NULL_HANDLE;
     if (vkCreateSampler(device_->device(), &ci, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
@@ -1085,8 +1107,9 @@ VkRenderPass Backend::renderPass(const RenderPassKey& key)
     // subpass dependencies: the executor's barriers before each pass order
     // it after every earlier use, and the barrier before each later use
     // orders that after this pass (VulkanSurface.cpp).
-    VkAttachmentDescription atts[gpu::kMaxColorAttachments + 1] {};
-    VkAttachmentReference   colorRefs[gpu::kMaxColorAttachments] {};
+    VkAttachmentDescription atts[2 * gpu::kMaxColorAttachments + 1] {};
+    VkAttachmentReference   colorRefs[gpu::kMaxColorAttachments] {}, resolveRefs[gpu::kMaxColorAttachments] {};
+    const auto samples = VkSampleCountFlagBits(std::max<uint8_t>(1, key.samples));
     VkAttachmentReference   dsRef {};
     uint32_t count = 0;
     for (uint32_t i = 0; i < key.colorCount; ++i)
@@ -1098,7 +1121,7 @@ VkRenderPass Backend::renderPass(const RenderPassKey& key)
         }
         auto& a = atts[count];
         a.format         = key.color[i];
-        a.samples        = VK_SAMPLE_COUNT_1_BIT;
+        a.samples        = samples;
         a.loadOp         = toVkLoad(key.colorLoad[i]);
         a.storeOp        = toVkStore(key.colorStore[i]);
         a.stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -1113,9 +1136,10 @@ VkRenderPass Backend::renderPass(const RenderPassKey& key)
     {
         auto& a = atts[count];
         a.format         = key.depthStencil;
-        a.samples        = VK_SAMPLE_COUNT_1_BIT;
-        a.loadOp         = VK_ATTACHMENT_LOAD_OP_DONT_CARE;   // depth: never tested
-        a.storeOp        = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a.samples        = samples;
+        const bool depth = key.depthStencil == VK_FORMAT_D32_SFLOAT;   // else the stencil's depth: never tested
+        a.loadOp         = depth ? toVkLoad(key.dsLoad) : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        a.storeOp        = depth ? toVkStore(key.dsStore) : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         a.stencilLoadOp  = toVkLoad(key.dsLoad);
         a.stencilStoreOp = toVkStore(key.dsStore);
         a.initialLayout  = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -1124,11 +1148,28 @@ VkRenderPass Backend::renderPass(const RenderPassKey& key)
         ++count;
     }
 
+    for (uint32_t i = 0; i < key.colorCount; ++i)
+    {
+        resolveRefs[i] = { VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_UNDEFINED };
+        if ((key.resolves & (1u << i)) == 0) continue;
+        auto& a = atts[count];
+        a.format         = key.color[i];
+        a.samples        = VK_SAMPLE_COUNT_1_BIT;
+        a.loadOp         = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        a.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
+        a.stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a.initialLayout  = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        a.finalLayout    = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        resolveRefs[i] = { count++, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    }
+
     VkSubpassDescription sub {};
     sub.pipelineBindPoint       = VK_PIPELINE_BIND_POINT_GRAPHICS;
     sub.colorAttachmentCount    = key.colorCount;
     sub.pColorAttachments       = key.colorCount > 0 ? colorRefs : nullptr;
     sub.pDepthStencilAttachment = hasDs ? &dsRef : nullptr;
+    sub.pResolveAttachments     = key.resolves != 0 ? resolveRefs : nullptr;
 
     VkRenderPassCreateInfo ci {};
     ci.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -1146,7 +1187,7 @@ VkRenderPass Backend::renderPass(const RenderPassKey& key)
 VkFramebuffer Backend::framebuffer(VkRenderPass compatible, std::span<const uint32_t> attachments,
                                    uint32_t width, uint32_t height)
 {
-    const uint32_t count = static_cast<uint32_t>(std::min<size_t>(attachments.size(), gpu::kMaxColorAttachments + 1));
+    const uint32_t count = static_cast<uint32_t>(std::min<size_t>(attachments.size(), 2 * gpu::kMaxColorAttachments + 1));
     for (const auto& f : framebuffers_)
     {
         if (f.renderPass != compatible || f.width != width || f.height != height || f.count != count) continue;
@@ -1155,7 +1196,7 @@ VkFramebuffer Backend::framebuffer(VkRenderPass compatible, std::span<const uint
         if (same) return f.framebuffer;
     }
 
-    VkImageView views[gpu::kMaxColorAttachments + 1] {};
+    VkImageView views[2 * gpu::kMaxColorAttachments + 1] {};
     for (uint32_t i = 0; i < count; ++i)
     {
         TextureSlot* t = textures_.resolve(attachments[i]);

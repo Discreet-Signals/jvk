@@ -136,6 +136,7 @@ enum class TextureKind : uint8_t
 {
     Color,
     DepthStencil,            // `format` ignored; the backend picks one with 8 stencil bits
+    Depth,                   // `format` ignored; 32-bit float depth, no stencil (a mesh pass's)
 };
 
 struct TextureDesc
@@ -145,6 +146,7 @@ struct TextureDesc
     TextureUsage usage  = TextureUsage::Sampled | TextureUsage::Upload;
     uint32_t     width  = 0, height = 0;
     uint32_t     layers = 1, mips = 1;
+    uint32_t     samples = 1;        // 4: multisampled, an attachment alone (ColorAttachment::resolve)
     const char*  label  = nullptr;   // debug name (validation layers, GPU captures); may be null
 };
 
@@ -159,6 +161,7 @@ struct SamplerDesc
 {
     Filter      filter  = Filter::Linear;
     AddressMode address = AddressMode::ClampToEdge;
+    uint8_t     anisotropy = 1;      // above 1: anisotropic over the texture's mips (a surface seen at a slant)
 
     constexpr bool operator==(const SamplerDesc&) const = default;
 };

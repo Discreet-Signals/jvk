@@ -193,6 +193,8 @@ Backend::Backend()
                                                           : MTLSamplerAddressModeClampToEdge;
                 d.sAddressMode = d.tAddressMode = d.rAddressMode = mode;
                 samplers_[f * 3 + a] = Strong<id<MTLSamplerState>>::adopt([device_ newSamplerStateWithDescriptor:d]);
+                d.maxAnisotropy = 8;
+                samplers_[6 + f * 3 + a] = Strong<id<MTLSamplerState>>::adopt([device_ newSamplerStateWithDescriptor:d]);
                 [d release];
             }
 
@@ -307,19 +309,23 @@ void Backend::waitIdle()
 gpu::TextureId Backend::createTexture(const gpu::TextureDesc& desc)
 {
     if (!usable() || desc.width == 0 || desc.height == 0) return {};
-    const bool depthStencil = desc.kind == gpu::TextureKind::DepthStencil;
+    const bool depth        = desc.kind == gpu::TextureKind::Depth;
+    const bool depthStencil = depth || desc.kind == gpu::TextureKind::DepthStencil;
+    const bool multisampled = desc.samples > 1;
+    if (multisampled && (desc.layers > 1 || desc.mips > 1 || ![device_ supportsTextureSampleCount:desc.samples])) return {};
     const bool renderTarget = gpu::hasUsage(desc.usage, gpu::TextureUsage::RenderTarget);
     const bool readback     = gpu::hasUsage(desc.usage, gpu::TextureUsage::Readback);
     // In place on unified memory: what the CPU fills (and a target read back);
     // other render targets private, where the GPU can compress them.
-    const bool shared = unified_ && !depthStencil && (!renderTarget || readback);
+    const bool shared = unified_ && !depthStencil && !multisampled && (!renderTarget || readback);
 
     id<MTLTexture> texture = nil;
     @autoreleasepool
     {
         MTLTextureDescriptor* d = [[MTLTextureDescriptor alloc] init];
-        d.textureType      = desc.layers > 1 ? MTLTextureType2DArray : MTLTextureType2D;
-        d.pixelFormat      = depthStencil ? MTLPixelFormatStencil8 : toMtl(desc.format);
+        d.textureType      = multisampled ? MTLTextureType2DMultisample : desc.layers > 1 ? MTLTextureType2DArray : MTLTextureType2D;
+        d.pixelFormat      = depth ? MTLPixelFormatDepth32Float : depthStencil ? MTLPixelFormatStencil8 : toMtl(desc.format);
+        d.sampleCount      = std::max(1u, desc.samples);
         d.width            = desc.width;
         d.height           = desc.height;
         d.arrayLength      = std::max(1u, desc.layers);
@@ -752,16 +758,16 @@ void Backend::destroyProgram(gpu::ProgramId program)
     programs_.release(program.value);
 }
 
-id<MTLDepthStencilState> Backend::depthStencilState(const gpu::StencilState& stencil)
+id<MTLDepthStencilState> Backend::depthStencilState(const gpu::StencilState& stencil, const gpu::DepthState& depth)
 {
-    for (const auto& [s, state] : depthStencilStates_)
-        if (s == stencil) return state.get();
+    for (const auto& e : depthStencilStates_)
+        if (e.stencil == stencil && e.depth == depth) return e.state.get();
     id<MTLDepthStencilState> state = nil;
     @autoreleasepool
     {
         MTLDepthStencilDescriptor* d = [[MTLDepthStencilDescriptor alloc] init];
-        d.depthCompareFunction = MTLCompareFunctionAlways;
-        d.depthWriteEnabled    = NO;
+        d.depthCompareFunction = depth.enabled ? toMtl(depth.compare) : MTLCompareFunctionAlways;
+        d.depthWriteEnabled    = depth.enabled && depth.write ? YES : NO;
         if (stencil.enabled)
         {
             MTLStencilDescriptor* s = [[MTLStencilDescriptor alloc] init];
@@ -778,7 +784,7 @@ id<MTLDepthStencilState> Backend::depthStencilState(const gpu::StencilState& ste
         state = [device_ newDepthStencilStateWithDescriptor:d];
         [d release];
     }
-    depthStencilStates_.emplace_back(stencil, Strong<id<MTLDepthStencilState>>::adopt(state));
+    depthStencilStates_.push_back({ stencil, depth, Strong<id<MTLDepthStencilState>>::adopt(state) });
     return state;
 }
 
@@ -829,6 +835,8 @@ gpu::PipelineId Backend::createPipeline(const gpu::PipelineDesc& desc)
                          | ((b.writeMask & gpu::WriteA) ? MTLColorWriteMaskAlpha : 0);
         }
         if (att.depthStencil) d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+        if (att.depth)        d.depthAttachmentPixelFormat   = MTLPixelFormatDepth32Float;
+        d.rasterSampleCount = std::max<NSUInteger>(1, att.samples);
 
         const auto& vl = desc.vertexLayout;
         if (vl.stride > 0)
@@ -862,7 +870,9 @@ gpu::PipelineId Backend::createPipeline(const gpu::PipelineDesc& desc)
     if (auto it = pipelineIds_.find(desc); it != pipelineIds_.end()) return { it->second };
     ProgramSlot* prog = programs_.resolve(desc.program.value);   // destroyed meanwhile?
     if (prog == nullptr) return {};
-    if (desc.attachments.depthStencil) built.depthStencil = Strong<id<MTLDepthStencilState>>::retain(depthStencilState(desc.stencil));
+    if (desc.attachments.depthStencil || desc.attachments.depth)
+        built.depthStencil = Strong<id<MTLDepthStencilState>>::retain(depthStencilState(desc.attachments.depthStencil ? desc.stencil : gpu::StencilState {},
+                                                                                        desc.attachments.depth ? desc.depth : gpu::DepthState {}));
     PipelineSlot* slot = nullptr;
     const uint32_t handle = pipelines_.allocate(slot);
     if (handle == 0) return {};

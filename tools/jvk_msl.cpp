@@ -39,7 +39,7 @@
 
 int main(int argc, char** argv)
 {
-    if (argc != 3) { std::cerr << "usage: jvk_msl <fragment.spv> <out.metal>\n"; return 2; }
+    if (argc != 3) { std::cerr << "usage: jvk_msl <fragment.spv | vertex.spv> <out.metal>\n"; return 2; }
     std::ifstream in(argv[1], std::ios::binary);
     const std::vector<char> bytes { std::istreambuf_iterator<char>(in), {} };
     if (bytes.empty() || bytes.size() % 4 != 0) { std::cerr << "jvk_msl: " << argv[1] << " is not SPIR-V\n"; return 1; }
@@ -51,6 +51,15 @@ int main(int argc, char** argv)
     try
     {
         sc::CompilerMSL msl(std::move(words));
+        // A mesh pass's vertex stage too, its clip space Vulkan's (y down) as the bundle's.
+        const auto entries = msl.get_entry_points_and_stages();
+        const auto stage = entries.empty() ? spv::ExecutionModelFragment : entries.front().execution_model;
+        if (stage == spv::ExecutionModelVertex)
+        {
+            auto common = msl.get_common_options();
+            common.vertex.flip_vert_y = true;
+            msl.set_common_options(common);
+        }
         auto options = msl.get_msl_options();
         options.platform = sc::CompilerMSL::Options::macOS;
         options.set_msl_version(2, 1);   // Metal 2.1: macOS 10.14, under the 10.15 floor
@@ -70,7 +79,7 @@ int main(int argc, char** argv)
         for (const auto& b : all)
         {
             sc::MSLResourceBinding r;
-            r.stage    = spv::ExecutionModelFragment;
+            r.stage    = stage;
             r.desc_set = b.set;
             r.binding  = b.binding;
             r.count    = 1;
@@ -80,7 +89,7 @@ int main(int argc, char** argv)
             msl.add_msl_resource_binding(r);
         }
         sc::MSLResourceBinding constants;
-        constants.stage      = spv::ExecutionModelFragment;
+        constants.stage      = stage;
         constants.desc_set   = sc::kPushConstDescSet;
         constants.binding    = sc::kPushConstBinding;
         constants.count      = 1;
@@ -88,7 +97,7 @@ int main(int argc, char** argv)
         msl.add_msl_resource_binding(constants);
 
         const auto source = msl.compile();
-        if (msl.get_cleansed_entry_point_name("main", spv::ExecutionModelFragment) != "main0")
+        if (msl.get_cleansed_entry_point_name("main", stage) != "main0")
         {
             std::cerr << "jvk_msl: " << argv[1] << ": its entry point is not main\n";
             return 1;

@@ -80,7 +80,7 @@ private:
         gpu::Range       constants { ~0u, 0 };
         gpu::IRect       scissor { -1, -1, -1, -1 };
         int              stencilRef = -1;
-        bool             vertexBuffer = false;
+        VkBuffer         vertexBuffer = VK_NULL_HANDLE;
     };
 
     bool ensure(HostBuffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage);

@@ -87,6 +87,7 @@ struct ColorAttachment
     LoadOp     load  = LoadOp::Load;
     StoreOp    store = StoreOp::Store;
     ClearColor clear;
+    TextureId  resolve;      // a multisampled `texture`'s samples averaged into this at the pass's end; null: none
 };
 
 struct DepthStencilAttachment
@@ -94,7 +95,7 @@ struct DepthStencilAttachment
     TextureId texture;       // null: the pass has none (and its pipelines no stencil)
     LoadOp    load  = LoadOp::Load;
     StoreOp   store = StoreOp::Store;
-    uint8_t   clearStencil = 0;
+    uint8_t   clearStencil = 0;   // a TextureKind::Depth clears to 1, the far plane
 };
 
 struct TextureBinding
@@ -124,6 +125,13 @@ struct Draw
     Range    vertices;                  // in vertexData; empty when the program pulls its own
     uint32_t vertexCount   = 0;
     uint32_t instanceCount = 1;
+
+    // A MESH: geometry that stays on the GPU (Backend::createBuffer) in place
+    // of the packet's vertexData. `vertices` is then a range of vertexBuffer,
+    // and with an indexBuffer (uint32 indices, from `firstIndex`), vertexCount
+    // counts indices.
+    BufferId vertexBuffer, indexBuffer;
+    uint32_t firstIndex = 0;
 };
 
 enum class PassKind : uint8_t

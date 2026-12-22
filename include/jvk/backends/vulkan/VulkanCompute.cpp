@@ -101,7 +101,8 @@ gpu::BufferId Backend::createBuffer(const gpu::BufferDesc& desc)
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size  = desc.size;
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
-             | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+             | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+             | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;   // a mesh's (gpu::Draw)
     // Frames (the graphics family) and streams (the compute family) both use
     // it as it is: no ownership transfers.
     const uint32_t families[] = { device_->graphicsFamily(), device_->computeFamily() };

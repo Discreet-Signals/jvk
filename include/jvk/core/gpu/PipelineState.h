@@ -129,6 +129,23 @@ struct StencilState
     constexpr bool operator==(const StencilState&) const = default;
 };
 
+// ---- Depth and faces --------------------------------------------------------
+//
+// For a mesh pass, whose depth attachment is a TextureKind::Depth (0 near, 1
+// far, cleared to 1). 2D drawing leaves both at their defaults.
+
+struct DepthState
+{
+    bool      enabled = false;
+    bool      write   = true;
+    CompareOp compare = CompareOp::Less;
+
+    constexpr bool operator==(const DepthState&) const = default;
+};
+
+// Front faces are counter-clockwise as seen on screen.
+enum class CullMode : uint8_t { None, Back, Front };
+
 // ---- Vertex input -----------------------------------------------------------
 
 enum class VertexFormat : uint8_t { Float, Float2, Float3, Float4, UInt, UByte4Norm };
@@ -169,6 +186,8 @@ struct AttachmentFormats
     PixelFormat colorFormats[kMaxColorAttachments] {};
     uint8_t     unusedMask = 0;
     bool        depthStencil = false;
+    bool        depth        = false;   // a TextureKind::Depth; never with depthStencil
+    uint8_t     samples      = 1;       // of every attachment
 
     constexpr bool operator==(const AttachmentFormats&) const = default;
 };
@@ -185,6 +204,8 @@ struct PipelineDesc
     AttachmentFormats attachments;
     BlendState        blend[kMaxColorAttachments] {};   // per colour attachment
     StencilState      stencil;                          // ignored without attachments.depthStencil
+    DepthState        depth;                            // ignored without attachments.depth
+    CullMode          cull = CullMode::None;
 
     constexpr bool operator==(const PipelineDesc&) const = default;
 };
@@ -212,6 +233,8 @@ struct PipelineDescHash
         mix(d.attachments.colorCount);
         mix(d.attachments.unusedMask);
         mix(d.attachments.depthStencil ? 1u : 0u);
+        mix((uint64_t(d.attachments.depth) << 40) | (uint64_t(d.attachments.samples) << 32) | (uint64_t(d.depth.enabled) << 24)
+          | (uint64_t(d.depth.write) << 16) | (uint64_t(d.depth.compare) << 8) | uint64_t(d.cull));
         for (uint32_t i = 0; i < d.attachments.colorCount && i < kMaxColorAttachments; ++i)
         {
             const auto& b = d.blend[i];

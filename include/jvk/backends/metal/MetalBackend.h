@@ -193,7 +193,7 @@ public:
     TextureSlot*  dummyTexture() const              { return texture(dummy_); }
     id<MTLSamplerState> sampler(gpu::SamplerDesc d) const
     {
-        return samplers_[static_cast<size_t>(d.filter) * 3 + static_cast<size_t>(d.address)].get();
+        return samplers_[(d.anisotropy > 1 ? 6 : 0) + static_cast<size_t>(d.filter) * 3 + static_cast<size_t>(d.address)].get();
     }
 
     // A surface's output texture, re-pointed at each frame's drawable (worker only).
@@ -218,7 +218,7 @@ private:
     void makeUtilityStates();   // under tableMutex_
     uint64_t completed() const noexcept { return completed_.load(std::memory_order_acquire); }
     void     flushAndWait();   // commits the staged writes, then waits for every submission
-    id<MTLDepthStencilState> depthStencilState(const gpu::StencilState& stencil);   // under tableMutex_
+    id<MTLDepthStencilState> depthStencilState(const gpu::StencilState& stencil, const gpu::DepthState& depth);   // under tableMutex_
     bool     stage(TextureSlot& t, uint32_t handle, uint32_t layer, uint32_t mip, gpu::IRect region,
                    const std::byte* data, size_t rowBytes, size_t imageBytes);      // under writeMutex_
     // A stage's function, its entry in functions_ held once more (`key`: give it
@@ -254,14 +254,15 @@ private:
     bool                                utilityTried_ = false;                  // under tableMutex_
     std::mutex tableMutex_;
     std::unordered_map<gpu::PipelineDesc, uint32_t, gpu::PipelineDescHash> pipelineIds_;
-    std::vector<std::pair<gpu::StencilState, Strong<id<MTLDepthStencilState>>>> depthStencilStates_;   // under tableMutex_
+    struct DepthStencilEntry { gpu::StencilState stencil; gpu::DepthState depth; Strong<id<MTLDepthStencilState>> state; };
+    std::vector<DepthStencilEntry> depthStencilStates_;   // under tableMutex_
     // Compiled functions by source, and how many live programs use each: the
     // bundle's stages are shared between programs, and a function goes with the
     // last program that uses it (as kernels' libraries do).
     struct Function { Strong<id<MTLLibrary>> library; Strong<id<MTLFunction>> function; uint32_t users = 0; };
     std::unordered_map<std::string, Function> functions_;                                           // under tableMutex_
 
-    Strong<id<MTLSamplerState>> samplers_[6];   // Filter x AddressMode
+    Strong<id<MTLSamplerState>> samplers_[12];   // Filter x AddressMode, then the same anisotropic (8x)
     gpu::TextureId dummy_;
 
     // ---- Submissions ------------------------------------------------------------
@@ -325,7 +326,8 @@ private:
         size_t                   offsets[32] {};
         gpu::Range               constants { ~0u, 0 };
         uint32_t                 constantsLength = 0;
-        bool                     vertexBuffer = false;
+        id<MTLBuffer>            vertexBuffer = nil;
+        int                      cull = -1;
     };
 
     bool ensure(Strong<id<MTLBuffer>>& buffer, size_t size);

@@ -210,7 +210,8 @@ void PacketExecutor::recordPass(VkCommandBuffer cmd, FrameSlot& slot, const gpu:
     RenderPassKey key;
     key.colorCount = std::min<uint8_t>(pass.colorCount, uint8_t(gpu::kMaxColorAttachments));
     TextureSlot* colors[gpu::kMaxColorAttachments] {};
-    uint32_t     handles[gpu::kMaxColorAttachments + 1] {};
+    TextureSlot* resolves[gpu::kMaxColorAttachments] {};
+    uint32_t     handles[2 * gpu::kMaxColorAttachments + 1] {};
     uint32_t     count = 0, width = 0, height = 0;
     for (uint32_t i = 0; i < key.colorCount; ++i)
     {
@@ -235,6 +236,16 @@ void PacketExecutor::recordPass(VkCommandBuffer cmd, FrameSlot& slot, const gpu:
         handles[count++] = pass.depthStencil.texture.value;
         if (width == 0) { width = ds->width; height = ds->height; }
     }
+    if (pass.drawCount > 0)
+        if (const auto* ps = backend_.pipeline(packet.draws[pass.firstDraw].pipeline)) key.samples = std::max<uint8_t>(1, ps->desc.attachments.samples);
+    for (uint32_t i = 0; i < key.colorCount; ++i)
+    {
+        if (!pass.color[i].resolve || colors[i] == nullptr) continue;
+        resolves[i] = backend_.texture(pass.color[i].resolve);
+        if (resolves[i] == nullptr) return;
+        key.resolves |= static_cast<uint8_t>(1u << i);
+        handles[count++] = pass.color[i].resolve.value;
+    }
     if (count == 0 || width == 0 || height == 0) return;
 
     const gpu::IRect area = intersect(pass.renderArea, { 0, 0, int32_t(width), int32_t(height) });
@@ -256,6 +267,10 @@ void PacketExecutor::recordPass(VkCommandBuffer cmd, FrameSlot& slot, const gpu:
                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                                 discards(*colors[i], pass.color[i].load));
+    for (auto* t : resolves)
+        if (t != nullptr)
+            Backend::transition(batch_, *t, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, false);
     if (ds != nullptr)
         Backend::transition(batch_, *ds, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
@@ -290,7 +305,7 @@ void PacketExecutor::recordPass(VkCommandBuffer cmd, FrameSlot& slot, const gpu:
     if (rp == VK_NULL_HANDLE || fb == VK_NULL_HANDLE) return;
 
     // Clear values by ATTACHMENT (unused slots have none).
-    VkClearValue clears[gpu::kMaxColorAttachments + 1] {};
+    VkClearValue clears[2 * gpu::kMaxColorAttachments + 1] {};
     uint32_t c = 0;
     for (uint32_t i = 0; i < key.colorCount; ++i)
     {
@@ -394,13 +409,28 @@ void PacketExecutor::recordDraw(VkCommandBuffer cmd, FrameSlot& slot, const gpu:
     const uint32_t stride = ps->desc.vertexLayout.stride;
     if (stride > 0)
     {
-        if (!bound_.vertexBuffer)
+        VkBuffer source = slot.vertices.buffer;
+        if (draw.vertexBuffer)
+        {
+            const BufferSlot* b = backend_.buffer(draw.vertexBuffer);
+            if (b == nullptr || uint64_t(draw.vertices.offset) + draw.vertices.size > b->size) return;
+            source = b->buffer;
+        }
+        if (bound_.vertexBuffer != source)
         {
             const VkDeviceSize zero = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &slot.vertices.buffer, &zero);
-            bound_.vertexBuffer = true;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &source, &zero);
+            bound_.vertexBuffer = source;
         }
         firstVertex = draw.vertices.offset / stride;   // the core aligns ranges to the stride
+    }
+    if (draw.indexBuffer)
+    {
+        const BufferSlot* b = backend_.buffer(draw.indexBuffer);
+        if (b == nullptr || (uint64_t(draw.firstIndex) + draw.vertexCount) * 4 > b->size) return;
+        vkCmdBindIndexBuffer(cmd, b->buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, draw.vertexCount, std::max(1u, draw.instanceCount), draw.firstIndex, int32_t(firstVertex), 0);
+        return;
     }
     vkCmdDraw(cmd, draw.vertexCount, std::max(1u, draw.instanceCount), firstVertex, 0);
 }
